@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ovro Typing Test</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Tone.js for client-side audio generation -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <!-- Load Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, query, limit, addDoc, getDocs, orderBy, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Environment variables
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'typing-speed-test-app';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        
+        // FIX: Removed JSON.parse() from __initial_auth_token as it is a string, not a JSON object.
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null; 
+
+        let app, db, auth;
+        let userId = 'anonymous'; 
+        let isFirebaseReady = false;
+
+        // Initialization Logic
+        if (firebaseConfig) {
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                setLogLevel('debug');
+
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                    } else {
+                        try {
+                            if (initialAuthToken) {
+                                await signInWithCustomToken(auth, initialAuthToken);
+                            } else {
+                                await signInAnonymously(auth);
+                            }
+                        } catch (error) {
+                            console.error("Firebase: Sign-in failed:", error);
+                        }
+                    }
+                    isFirebaseReady = true;
+                    window.db = db;
+                    window.userId = userId;
+                    window.appId = appId;
+                    if (window.onFirebaseReady) {
+                        window.onFirebaseReady();
+                    }
+                });
+
+            } catch (error) {
+                console.error("Firebase: Initialization failed:", error);
+            }
+        } else {
+            console.warn("Firebase: Configuration not found. High scores will not be saved or loaded.");
+            isFirebaseReady = true;
+            if (window.onFirebaseReady) {
+                window.onFirebaseReady();
+            }
+        }
+
+        window.firestore = {
+            addDoc, getDocs, collection, query, limit, orderBy, serverTimestamp
+        };
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700;800&display=swap');
+        body {
+            font-family: 'Poppins', sans-serif;
+            background-color: #f0f3f8; 
+        }
+        
+        /* Keyframes for the New Animation */
+        @keyframes popIn {
+            0% { transform: scale(0.9); opacity: 0.5; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+        @keyframes blink {
+            0% { opacity: 1; }
+            50% { opacity: 0.2; }
+            100% { opacity: 1; }
+        }
+
+        .typing-container {
+            position: relative;
+            padding: 1.5rem;
+            border-radius: 1rem; 
+            background-color: #ffffff;
+            box-shadow: 0 15px 40px rgba(0, 0, 0, 0.08); 
+            min-height: 14rem;
+            overflow: hidden;
+            line-height: 2.5rem;
+            border: 2px solid #e5e7eb;
+            transition: border-color 0.3s, box-shadow 0.3s;
+        }
+        .typing-container.is-focused {
+             border-color: #0d9488; 
+             box-shadow: 0 0 0 4px rgba(13, 148, 136, 0.1);
+        }
+
+        .text-display {
+            font-size: 1.6rem;
+            line-height: 2.5rem;
+            letter-spacing: 0.01em; 
+            outline: none;
+            user-select: none;
+            white-space: pre-wrap; 
+            word-wrap: break-word;
+            padding-bottom: 2rem;
+            max-height: 10rem; 
+            overflow: hidden; 
+            transition: max-height 0.3s ease;
+        }
+
+        .char {
+            transition: color 0.1s, background-color 0.1s;
+            display: inline-block; 
+        }
+        .char.correct {
+            color: #059669; 
+            /* NEW: Apply animation on correct character completion */
+            animation: popIn 0.1s ease-out; 
+        }
+        .char.incorrect {
+            color: #ef4444; 
+            background-color: #fecaca; 
+            border-radius: 4px; 
+            animation: popIn 0.1s ease-out; 
+        }
+        .char.current-word-bg {
+            background-color: #e0f7fa; 
+        }
+        
+        .char.current {
+            background-color: #0d9488; 
+            border-radius: 4px;
+            color: #ffffff !important; 
+            font-weight: 700;
+            animation: blink 1.2s step-start infinite; 
+        }
+        .char.current.space {
+            border-left: 3px solid #0d9488; 
+            background-color: transparent !important; 
+            color: #0d9488 !important; 
+        }
+        
+        .char.incorrect.space {
+            background-color: #f87171 !important; 
+        }
+        
+        #hidden-input {
+            opacity: 0;
+            position: absolute;
+            top: 0;
+            left: 0;
+            pointer-events: none;
+        }
+
+        .progress-bar {
+            height: 10px; 
+            background-color: #e5e7eb;
+            border-radius: 5px;
+            margin-top: 1rem;
+        }
+        .progress-indicator {
+            height: 100%;
+            background-color: #0d9488; 
+            transition: width 0.4s cubic-bezier(0.25, 0.46, 0.45, 0.94); 
+        }
+        
+        .card {
+            background-color: #ffffff;
+            border-radius: 1rem;
+            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.05);
+            padding: 1.5rem;
+            border: 1px solid #f3f4f6;
+        }
+
+        .interactive-button {
+            transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
+        }
+        .interactive-button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 15px rgba(13, 148, 136, 0.3);
+        }
+        .mode-button-active {
+            box-shadow: 0 4px 10px rgba(13, 148, 136, 0.4);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col items-center p-4 bg-gray-50">
+    <div id="app" class="w-full max-w-4xl space-y-8 mt-8">
+        <header class="text-center space-y-2">
+            <h1 class="text-5xl font-extrabold text-teal-700">ovro Typing Test</h1>
+            <p class="text-xl text-gray-600">Practice with the Death Valley passage.</p>
+        </header>
+        
+        <!-- Duration Selector (Conditional) -->
+        <div id="duration-selector" class="flex flex-wrap justify-center gap-4 card">
+            <button data-duration="60" class="duration-button interactive-button px-6 py-3 bg-teal-600 text-white font-bold rounded-xl shadow-lg hover:bg-teal-700">60 Seconds</button>
+            <button data-duration="120" class="duration-button interactive-button px-6 py-3 bg-gray-200 text-gray-800 font-bold rounded-xl shadow-lg hover:bg-gray-300">2 Minutes</button>
+            <button data-duration="180" class="duration-button interactive-button px-6 py-3 bg-gray-200 text-gray-800 font-bold rounded-xl shadow-lg hover:bg-gray-300">3 Minutes</button>
+        </div>
+
+        <!-- Stats Display -->
+        <div class="flex flex-wrap justify-between p-4 bg-white rounded-xl shadow-xl border border-gray-100">
+            <div class="text-center flex-1 min-w-[100px] p-2">
+                <p id="timer-label" class="text-sm font-semibold text-gray-500 uppercase">Time Remaining</p>
+                <p id="timer-display" class="text-3xl font-extrabold text-teal-600">60s</p>
+            </div>
+            <div class="text-center flex-1 min-w-[100px] p-2">
+                <p class="text-sm font-semibold text-gray-500 uppercase">Gross WPM</p>
+                <p id="wpm-display" class="text-3xl font-extrabold text-gray-900">0</p>
+            </div>
+            <div class="text-center flex-1 min-w-[100px] p-2">
+                <p class="text-sm font-semibold text-gray-500 uppercase">Net WPM</p>
+                <p id="net-wpm-display" class="text-3xl font-extrabold text-teal-600">0</p>
+            </div>
+            <div class="text-center flex-1 min-w-[100px] p-2">
+                <p class="text-sm font-semibold text-gray-500 uppercase">Accuracy</p>
+                <p id="accuracy-display" class="text-3xl font-extrabold text-gray-900">0%</p>
+            </div>
+            <div class="text-center flex-1 min-w-[100px] p-2">
+                <p class="text-sm font-semibold text-gray-500 uppercase">Errors</p>
+                <p id="errors-display" class="text-3xl font-extrabold text-red-500">0</p>
+            </div>
+        </div>
+
+        <!-- Typing Area -->
+        <div id="typing-area-wrapper" class="typing-container" tabindex="0">
+            <!-- Text to Type Display -->
+            <div id="text-display" class="text-display text-gray-700">
+                <div id="loading-indicator" class="text-center py-8 text-lg text-gray-500 animate-pulse hidden">
+                    Loading practice text...
+                </div>
+            </div>
+
+            <!-- Hidden Input to capture keystrokes -->
+            <input type="text" id="hidden-input" maxlength="0" readonly aria-hidden="true" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+            
+            <!-- Progress Bar -->
+            <div class="progress-bar">
+                <div id="progress-indicator" class="progress-indicator" style="width: 0%;"></div>
+            </div>
+            
+            <p class="text-sm text-center text-gray-400 mt-4">Click above or press Enter to focus and start typing.</p>
+        </div>
+
+        <!-- Buttons & Message Box -->
+        <div class="flex justify-center space-x-4">
+            <button id="restart-button" class="interactive-button px-8 py-3 bg-teal-600 text-white font-bold rounded-xl shadow-lg hover:bg-teal-700" disabled>Restart Test</button>
+        </div>
+
+        <!-- Results Modal/Message Box -->
+        <div id="result-message" class="hidden fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center p-4 z-50">
+            <div class="bg-white p-8 rounded-xl shadow-2xl w-full max-w-md text-center space-y-6 transform scale-100 transition-transform duration-300">
+                <h3 class="text-4xl font-extrabold text-teal-700">Test Completed! 🎉</h3>
+                <p class="text-lg text-gray-700">Your Final Score:</p>
+                <div class="flex justify-around items-center space-x-4">
+                    <div class="p-4 bg-teal-50 rounded-lg flex-1 shadow-md">
+                        <p class="text-sm font-semibold text-teal-500 uppercase">Net WPM</p>
+                        <p id="final-net-wpm" class="text-4xl font-extrabold text-teal-600">0</p>
+                    </div>
+                    <div class="p-4 bg-teal-50 rounded-lg flex-1 shadow-md">
+                        <p class="text-sm font-semibold text-teal-500 uppercase">Accuracy</p>
+                        <p id="final-accuracy" class="text-4xl font-extrabold text-green-700">0%</p>
+                    </div>
+                </div>
+                <div id="final-time-taken" class="p-2 text-lg text-gray-700 font-semibold hidden">
+                    Time Taken: <span id="time-taken-display" class="text-teal-600 font-extrabold"></span>
+                </div>
+                <button id="close-result-button" class="interactive-button mt-4 w-full px-6 py-3 bg-teal-600 text-white font-semibold rounded-xl hover:bg-teal-700">Try Again</button>
+            </div>
+        </div>
+
+        <!-- High Scores -->
+        <div class="card">
+            <h2 class="text-2xl font-extrabold text-gray-800 mb-4 flex items-center">
+                High Scores (NWPM)
+            </h2>
+            <div id="high-scores-list" class="space-y-2">
+                <p id="scores-loading" class="text-center text-gray-500">Loading scores...</p>
+            </div>
+            <p class="mt-4 text-xs text-gray-400">Your Current ID: <span id="user-id-display" class="font-mono text-gray-600">Loading...</span></p>
+        </div>
+    </div>
+    
+    <!-- Footer with Copyright -->
+    <footer class="mt-12 mb-4 text-center text-sm text-gray-500">
+        &copy; Copyright by ovro 2025. All Power by Sizan Ahasan.
+    </footer>
+
+    <script>
+        // --- Tone.js Audio Setup ---
+        let synth = null;
+        let audioContextStarted = false;
+
+        const initializeAudio = async () => {
+            if (typeof Tone === 'undefined' || audioContextStarted) return;
+            
+            try {
+                await Tone.start();
+                audioContextStarted = true;
+                synth = new Tone.Synth({
+                    oscillator: { type: "sine" },
+                    envelope: { attack: 0.005, decay: 0.1, sustain: 0.0, release: 0.1 }
+                }).toDestination();
+            } catch (e) {
+                console.warn("AudioContext could not be started:", e);
+            }
+        };
+
+        const playErrorSound = () => {
+            if (!synth || !audioContextStarted) return;
+            const now = Tone.now();
+            synth.triggerAttackRelease("C3", "64n", now); 
+        };
+
+        // --- Core Application Logic ---
+        
+        const FIXED_TEXT = "Valuable ores lay hidden beneath Death Valley. These treasures included gold and silver. When miners gave up on the goldfields in other parts of California, many came to the desert. Most mining settlements followed a predictable pattern. First came the prospectors.";
+
+        let targetText = "";
+        let typedCharacters = [];
+        let currentCharIndex = 0;
+        let errors = 0;
+        let isTestRunning = false;
+        
+        let currentTimerDuration = 60; 
+        let timer = currentTimerDuration; 
+        let timerInterval = null;
+
+        // DOM Elements (retrieved once for performance)
+        const textDisplayEl = document.getElementById('text-display');
+        const hiddenInputEl = document.getElementById('hidden-input'); 
+        const timerDisplayEl = document.getElementById('timer-display');
+        const wpmDisplayEl = document.getElementById('wpm-display');
+        const netWPMDisplayEl = document.getElementById('net-wpm-display'); 
+        const accuracyDisplayEl = document.getElementById('accuracy-display');
+        const errorsDisplayEl = document.getElementById('errors-display');
+        const restartButtonEl = document.getElementById('restart-button');
+        const resultMessageEl = document.getElementById('result-message');
+        const closeResultButtonEl = document.getElementById('close-result-button');
+        const progressIndicatorEl = document.getElementById('progress-indicator');
+        const loadingIndicatorEl = document.getElementById('loading-indicator');
+        const highScoresListEl = document.getElementById('high-scores-list');
+        const userIdDisplayEl = document.getElementById('user-id-display');
+        const scoresLoadingEl = document.getElementById('scores-loading');
+        const timeTakenDisplayEl = document.getElementById('time-taken-display');
+        const typingAreaWrapperEl = document.getElementById('typing-area-wrapper');
+
+
+        // --- Typing Test Functions ---
+
+        const renderText = () => {
+            // Get all existing children to reuse/update them (more efficient than replacing innerHTML)
+            const children = Array.from(textDisplayEl.children);
+            
+            // Re-render only if the length has changed, or for the initial load
+            if (children.length !== targetText.length) {
+                textDisplayEl.innerHTML = ''; 
+                targetText.split('').forEach((char, index) => {
+                    const span = document.createElement('span');
+                    span.textContent = char === ' ' ? '\u00A0' : char; 
+                    span.classList.add('char');
+                    if (char === ' ') span.classList.add('space');
+                    textDisplayEl.appendChild(span);
+                });
+            }
+
+            const currentSpans = Array.from(textDisplayEl.children);
+            let currentWordStart = 0;
+            let currentWordEnd = targetText.length;
+
+            // Find the start/end of the current word for highlighting
+            for (let i = currentCharIndex; i >= 0; i--) {
+                if (targetText[i] === ' ' || i === -1) {
+                    currentWordStart = i + 1;
+                    break;
+                }
+            }
+            for (let i = currentCharIndex; i < targetText.length; i++) {
+                if (targetText[i] === ' ') {
+                    currentWordEnd = i;
+                    break;
+                }
+            }
+
+            // Apply styles and highlight the cursor and current word
+            currentSpans.forEach((span, index) => {
+                span.className = 'char'; // Reset all classes first
+                if (targetText[index] === ' ') span.classList.add('space');
+                
+                // Typing status (Correct/Incorrect)
+                if (index < typedCharacters.length) {
+                    const isCorrect = typedCharacters[index] === targetText[index];
+                    span.classList.add(isCorrect ? 'correct' : 'incorrect');
+                }
+                
+                // Current Word Highlight
+                if (index >= currentWordStart && index < currentWordEnd) {
+                    span.classList.add('current-word-bg');
+                }
+
+                // Cursor position
+                if (index === currentCharIndex) {
+                    span.classList.add('current');
+
+                    // Autoscroll logic (only needs to run once for the current character)
+                    const lineHeight = parseFloat(getComputedStyle(span).lineHeight);
+                    if (span.offsetTop < textDisplayEl.scrollTop || 
+                        span.offsetTop + span.offsetHeight > textDisplayEl.scrollTop + textDisplayEl.clientHeight) {
+                        
+                        if (span.offsetTop > textDisplayEl.scrollTop + textDisplayEl.clientHeight - lineHeight) {
+                            textDisplayEl.scrollTop += lineHeight * 2;
+                        } else if (span.offsetTop < textDisplayEl.scrollTop) {
+                            textDisplayEl.scrollTop -= lineHeight * 2;
+                        }
+                    }
+                }
+            });
+        };
+
+        const formatTime = (totalSeconds) => {
+            const minutes = Math.floor(totalSeconds / 60);
+            const seconds = Math.floor(totalSeconds % 60);
+            return `${minutes}m ${seconds.toString().padStart(2, '0')}s`;
+        };
+
+        const updateStats = () => {
+            const totalKeystrokes = typedCharacters.length;
+            const correctKeystrokes = typedCharacters.filterA((c, i) => c === targetText[i]).length;
+            const errors = totalKeystrokes - correctKeystrokes;
+            
+            // Update global error count for display and saving
+            window.errors = errors; 
+
+            const timeElapsedInSeconds = currentTimerDuration - timer;
+            
+            timerDisplayEl.textContent = formatTime(timer);
+
+            const timeInMinutes = timeElapsedInSeconds / 60;
+            const calculatedTime = timeInMinutes > (1/60) ? timeInMinutes : (1/60);
+            
+            const grossWPM = timeElapsedInSeconds > 0 ? Math.round((totalKeystrokes / 5) / calculatedTime) : 0;
+            const netWPM = timeElapsedInSeconds > 0 ? Math.round(((correctKeystrokes - errors) / 5) / calculatedTime) : 0;
+            
+            const accuracy = totalKeystrokes > 0 ? Math.round((correctKeystrokes / totalKeystrokes) * 100) : 0;
+
+            wpmDisplayEl.textContent = grossWPM < 0 ? 0 : grossWPM;
+            netWPMDisplayEl.textContent = netWPM < 0 ? 0 : netWPM; 
+            accuracyDisplayEl.textContent = `${accuracy}%`;
+            errorsDisplayEl.textContent = errors;
+            
+            const progress = (currentCharIndex / targetText.length) * 100;
+            progressIndicatorEl.style.width = `${progress}%`;
+        };
+        
+        const startTimer = () => {
+            timerInterval = setInterval(() => {
+                timer--;
+                updateStats();
+
+                if (timer <= 0) {
+                    clearInterval(timerInterval);
+                    endTest();
+                }
+            }, 1000);
+        };
+
+        const resetTest = () => {
+            clearInterval(timerInterval);
+            isTestRunning = false;
+            currentCharIndex = 0;
+            typedCharacters = [];
+            window.errors = 0; // Reset global error
+            hiddenInputEl.value = '';
+            hiddenInputEl.focus(); 
+            restartButtonEl.disabled = true;
+            typingAreaWrapperEl.classList.remove('is-focused');
+            
+            timer = currentTimerDuration; 
+            document.getElementById('final-time-taken').classList.remove('hidden'); 
+            
+            // Update button visual state
+            document.querySelectorAll('.duration-button').forEach(button => {
+                button.classList.remove('bg-teal-600', 'text-white', 'hover:bg-teal-700', 'mode-button-active');
+                button.classList.add('bg-gray-200', 'text-gray-800', 'hover:bg-gray-300');
+                if (parseInt(button.dataset.duration) === currentTimerDuration) {
+                    button.classList.remove('bg-gray-200', 'text-gray-800', 'hover:bg-gray-300');
+                    button.classList.add('bg-teal-600', 'text-white', 'hover:bg-teal-700', 'mode-button-active');
+                }
+            });
+
+            targetText = FIXED_TEXT;
+            loadingIndicatorEl.classList.add('hidden');
+            
+            renderText(); // Initial rendering
+            updateStats();
+        };
+
+        const endTest = () => {
+            isTestRunning = false;
+            clearInterval(timerInterval);
+            
+            const finalTime = currentTimerDuration - timer; 
+            
+            updateStats(); 
+
+            const finalNWPM = netWPMDisplayEl.textContent;
+            const finalAccuracy = accuracyDisplayEl.textContent;
+
+            document.getElementById('final-net-wpm').textContent = finalNWPM; 
+            document.getElementById('final-accuracy').textContent = finalAccuracy;
+            
+            timeTakenDisplayEl.textContent = formatTime(finalTime);
+            document.getElementById('final-time-taken').classList.remove('hidden');
+
+            resultMessageEl.classList.remove('hidden');
+
+            restartButtonEl.disabled = false;
+            typingAreaWrapperEl.classList.remove('is-focused');
+
+            if (window.db && window.userId) {
+                saveHighScore(parseInt(finalNWPM), parseInt(finalAccuracy), finalTime);
+            }
+        };
+
+        // --- Keystroke Handler ---
+
+        const handleKeyDown = (e) => {
+            if (!audioContextStarted) initializeAudio();
+            if (document.activeElement !== hiddenInputEl) return;
+            
+            if (currentCharIndex >= targetText.length) return;
+            if (!isTestRunning && timer === 0) return;
+
+            if (!isTestRunning && currentCharIndex === 0) {
+                isTestRunning = true;
+                startTimer();
+            }
+
+            const key = e.key;
+
+            if (e.ctrlKey || e.altKey || e.metaKey || 
+                ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'F1', 'F12', 'Escape'].includes(key)) {
+                return;
+            }
+
+            if (key === 'Backspace') {
+                e.preventDefault();
+                if (currentCharIndex > 0) {
+                    currentCharIndex--;
+                    typedCharacters.pop();
+                    
+                    renderText();
+                    updateStats();
+                }
+                return;
+            }
+
+            if (key === ' ') {
+                e.preventDefault();
+            }
+
+            if (key.length === 1 && currentCharIndex < targetText.length) {
+                e.preventDefault();
+
+                const targetChar = targetText[currentCharIndex];
+                
+                if (key !== targetChar) {
+                    playErrorSound();
+                }
+
+                typedCharacters.push(key);
+                currentCharIndex++;
+                
+                renderText();
+                updateStats(); 
+
+                if (currentCharIndex >= targetText.length) {
+                    clearInterval(timerInterval);
+                    endTest();
+                }
+            }
+        };
+        
+        // --- Duration Button Handlers ---
+        
+        const changeDuration = (newDuration) => {
+            if (currentTimerDuration === newDuration && !isTestRunning) return;
+            currentTimerDuration = newDuration;
+            resetTest();
+        };
+
+
+        // --- Firestore High Score Logic ---
+
+        const getScoresCollectionRef = () => {
+            const { db, appId, firestore } = window;
+            if (!db || !appId) return null;
+            return firestore.collection(db, `artifacts/${appId}/public/data/highScores`);
+        };
+
+        const saveHighScore = async (wpm, accuracy, time) => {
+            const scoreRef = getScoresCollectionRef();
+            const { firestore, userId } = window;
+            
+            if (!scoreRef) {
+                console.error("Firestore not ready. Cannot save score.");
+                return;
+            }
+
+            try {
+                const scoreData = {
+                    userId: userId,
+                    wpm: wpm, 
+                    accuracy: accuracy,
+                    duration: currentTimerDuration, 
+                    timeTaken: time, 
+                    mode: 'timed', 
+                    timestamp: firestore.serverTimestamp()
+                };
+
+                await firestore.addDoc(scoreRef, scoreData);
+                loadHighScores();
+
+            } catch (error) {
+                console.error("Error saving high score:", error);
+            }
+        };
+
+        const loadHighScores = async () => {
+            const scoreRef = getScoresCollectionRef();
+            const { firestore } = window;
+
+            if (!scoreRef) {
+                highScoresListEl.innerHTML = '<p class="text-red-500">Could not connect to the database.</p>';
+                return;
+            }
+            
+            scoresLoadingEl.classList.remove('hidden');
+            highScoresListEl.innerHTML = ''; 
+
+            try {
+                const q = firestore.query(scoreRef, firestore.orderBy('wpm', 'desc'), firestore.limit(10));
+                const querySnapshot = await firestore.getDocs(q);
+                
+                let scores = [];
+                querySnapshot.forEach((doc) => {
+                    scores.push({ id: doc.id, ...doc.data() });
+                });
+
+                if (scores.length === 0) {
+                    highScoresListEl.innerHTML = '<p class="text-gray-500">No scores recorded yet. Be the first!</p>';
+                } else {
+                    const ul = document.createElement('ul');
+                    ul.classList.add('space-y-2');
+                    scores.forEach((score, index) => {
+                        const isCurrentUser = score.userId === window.userId;
+                        const li = document.createElement('li');
+                        li.classList.add('flex', 'justify-between', 'items-center', 'p-3', 'rounded-lg', 'font-mono', 'transition', 'duration-150', 'ease-in-out');
+                        li.classList.add(isCurrentUser ? 'bg-teal-100/70' : 'bg-gray-50', 'hover:bg-gray-200');
+                        
+                        const durationMinutes = (score.duration / 60) > 1 ? `${score.duration / 60} min` : `${score.duration} sec`;
+                        const details = `${durationMinutes} | ${score.accuracy}% Accuracy (Fixed Text)`;
+                        
+                        const rank = index + 1;
+                        const rankHtml = `<span class="font-extrabold text-xl w-8 text-center text-teal-700">${rank}.</span>`;
+                        const wpmHtml = `<span class="text-2xl font-extrabold text-teal-600">${score.wpm} NWPM</span>`; 
+                        const detailsHtml = `<span class="text-sm text-gray-600">${details}</span>`;
+
+                        li.innerHTML = `${rankHtml} <div class="flex-1">${wpmHtml}</div> <div class="text-right">${detailsHtml}</div>`;
+                        ul.appendChild(li);
+                    });
+                    highScoresListEl.appendChild(ul);
+                }
+            } catch (error) {
+                console.error("Error loading high scores:", error);
+                highScoresListEl.innerHTML = '<p class="text-red-500">Could not load scores due to an error.</p>';
+            } finally {
+                scoresLoadingEl.classList.add('hidden');
+            }
+        };
+
+        window.onFirebaseReady = () => {
+            if (window.userId) {
+                userIdDisplayEl.textContent = window.userId;
+                loadHighScores();
+            } else {
+                userIdDisplayEl.textContent = 'Anonymous (Offline)';
+            }
+        };
+
+        // --- Initialization and Event Binding ---
+
+        const initialize = () => {
+            
+            document.addEventListener('keydown', handleKeyDown);
+            
+            typingAreaWrapperEl.addEventListener('click', () => {
+                hiddenInputEl.focus();
+                initializeAudio(); 
+            });
+            hiddenInputEl.addEventListener('focus', () => typingAreaWrapperEl.classList.add('is-focused'));
+            hiddenInputEl.addEventListener('blur', () => typingAreaWrapperEl.classList.remove('is-focused'));
+            
+            restartButtonEl.addEventListener('click', () => {
+                resetTest();
+                resultMessageEl.classList.add('hidden');
+                hiddenInputEl.focus();
+            });
+            closeResultButtonEl.addEventListener('click', () => {
+                resetTest();
+                resultMessageEl.classList.add('hidden');
+                hiddenInputEl.focus();
+            });
+            
+            document.querySelectorAll('.duration-button').forEach(button => {
+                button.addEventListener('click', (e) => {
+                    const duration = parseInt(e.target.dataset.duration);
+                    changeDuration(duration);
+                });
+            });
+            
+            changeDuration(60); 
+            
+            if (window.isFirebaseReady) {
+                 window.onFirebaseReady();
+            }
+        };
+
+        document.addEventListener('DOMContentLoaded', initialize);
+
+    </script>
+</body>
+</html>
